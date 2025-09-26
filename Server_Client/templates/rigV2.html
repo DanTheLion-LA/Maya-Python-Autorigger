@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<title>three.js webgl - FBX loader</title>
+		<style>
+			.lil-gui { 
+				--font-family: "Space Grotesk", Sans-serif;
+				--font-size: 20px;
+				--input-font-size: 20px;
+				--spacing: 15px;
+				--widget-height: 50px;
+				--slider-knob-width: 10px;
+				--background-color: #002b36;
+				--white-87: rgb(255, 255, 255, 0.87);
+				--title-background-color: #001f27;
+				--title-text-color: #b2c2c2;
+				--widget-color: #094e5f;
+				--focus-color: #0b6c84;
+				--number-color: #2aa0f2;
+				--string-color: #97ad00;
+				
+				padding: 10px;
+				position:fixed;
+				top: 0%;
+				left: 0%;
+				width: 300px;
+				height: 1080px;
+				background-repeat: no-repeat;
+				background-position:bottom;
+			}
+
+			.lil-gui button {
+				font-family: 'Jx Tabe';
+				text-transform: uppercase;
+				font-weight: 400;
+				line-height: 1;
+				letter-spacing: 0.1em;
+				
+				background: linear-gradient( 135deg, rgba(251,101,163,1) 0%, rgba(238,45,86,1) 12%, rgba(116,34,58,1) 38%, rgba(251,101,163,1) 50%, rgba(238,45,86,1) 62%, rgba(116,34,58,1) 88%);
+				background-position: 75% 0%;
+				background-repeat: no-repeat;
+				background-size: 300% 100%;
+				transition: 0.2s;
+				clip-path: polygon(0 8px,8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%);
+			}
+
+			.lil-gui .title{
+				font-family: 'Jx Tabe';
+				text-transform: uppercase;
+				text-align: center;
+				font-weight: 400;
+				line-height: 1;
+				letter-spacing: 0.1em;
+				
+			}
+
+		</style>
+	</head>
+
+	<body>
+		<!-- Import maps polyfill -->
+		<!-- Remove this when import maps will be widely supported -->
+		<script async src="https://unpkg.com/es-module-shims@1.6.3/dist/es-module-shims.js"></script>
+
+		<script type="importmap">
+			{
+				"imports": {
+					"three": "../static/build/three.module.js",
+					"three/addons/": "./static/jsm/"
+				}
+			}
+		</script>
+
+		<link href= "{{ uploadedFile }}">
+		<link href="{{url_for('static', filename=uploadedFile)}}">
+
+		
+
+		<script type="module">
+			// Import all modules and libraries
+			import * as THREE from 'three';
+			import * as BufferGeometryUtils from './static/jsm/utils/BufferGeometryUtils.js';
+
+			import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+			import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+			import { DragControls } from 'three/addons/controls/DragControls.js';
+			import { OBJExporter } from 'three/addons/exporters/OBJExporter.js';
+			import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+			import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
+			
+			// General 3D scene variables
+			let container;
+			let camera, scene, renderer;
+
+			// Drag objects variables
+			let controls, handControlsL, handControlsR
+			let enableSelection = false;
+			const objects = [];
+			const handObjectsL = [];
+			const handObjectsR = [];
+			const mouse = new THREE.Vector2()
+			const raycaster = new THREE.Raycaster();
+
+			var scaleboxsize;
+			var _wristposL;
+			var _wristposR;
+			var _elbowposL;
+			var _elbowposR;
+			var handCamDirL;
+			var handCamDirR;
+			var handGroupL = new THREE.Group();
+			var handGroupR = new THREE.Group();
+
+			var BodyCreated = false;
+			var HandsCreatedL = false;
+			var HandsCreatedR = false;
+
+			var globalHandLocLeft;
+			var globalHandLocRight;
+
+			var riggingBody = false;
+			var riggingLeftHands = false;
+			var riggingRightHands = false;
+
+			var SnapToCenter = true;
+			var Asymmetry = false;
+			var SkinBindQuality = 256;
+
+			const NoUIBG = "static/textures/static/textures/UI_Nothing.png";
+			const BodyUIBG = "static/textures/static/textures/UI_Body.png";
+			const HandUIBG = "static/textures/static/textures/UI_Hands.png";
+
+			const customStyleTag = document.createElement( 'style' );
+			document.head.appendChild( customStyleTag );
+
+			// UI Variables
+			const params = {
+				exportJson: exportJson, 
+				RigHandsL: ()=> RigHands("left"),
+				RigHandsR: ()=> RigHands("right"),
+				RigBody: RigBody, 
+				SnapToCenterToggle: true,
+				AsymmetryToggle: false,
+				SkinBindQualityToggle: 256,
+			};
+
+			// Create the UI
+			const gui = new GUI();
+			const folder = gui.addFolder("Auto Rigging Controls");
+
+			customStyleTag.innerHTML = ".lil-gui{background-image: url('static/textures/UI_Nothing.png');}";
+
+			const AsymmetryToggle = folder.add( params, 'AsymmetryToggle').name('Asymmetry').onChange( value => {
+				Asymmetry = value;
+				asymmetry();
+			});
+			const RigBodyButton = folder.add( params, 'RigBody').name('Rig Body');
+			const RigHandsButtonL = folder.add( params, 'RigHandsL').name('Rig Hands').disable()
+			const RigHandsButtonR = folder.add( params, 'RigHandsR').name('Rig Right Hand').disable().hide()
+			const StartAutoRigButton = folder.add( params, 'exportJson' ).name( 'Start Auto Rig' ).disable();
+			const SnapToCenterToggle = folder.add( params, 'SnapToCenterToggle').name('Snap to Center').onChange( value => {
+				SnapToCenter = value;
+			});
+			const SkinBindQualityToggle = folder.add(params, 'SkinBindQualityToggle', [256,512,1024]).name("Skin Quality").onChange(value => {
+				SkinBindQuality = value;
+			})
+			
+			folder.open();
+
+			//Call the init fuction
+			init();
+
+			function asymmetry(){
+				if(Asymmetry){
+					RigHandsButtonL.name("Rig Left Hand")
+					RigHandsButtonR.show()
+				}
+				else
+				{
+					RigHandsButtonL.name("Rig Hands")
+					RigHandsButtonR.hide()
+				}
+			}
+
+			
+			function init() {
+				// Creates a div with the container for the ThreeJS content
+				const container = document.createElement( 'div' );
+				document.body.appendChild( container );
+
+				// Create all the basics for the scene to display
+				//Scene
+				scene = new THREE.Scene();
+				scene.background = new THREE.Color( 0xa0a0a0 );
+
+				//Grid
+				const grid = new THREE.GridHelper( 2000, 20, 0x000000, 0x000000 );
+				grid.material.opacity = 0.2;
+				grid.material.transparent = true;
+				scene.add( grid );
+
+				//Lights
+				const hemiLight = new THREE.HemisphereLight( 0xffffff, 0x444444 );
+				hemiLight.position.set( 0, 200, 0 );
+				scene.add( hemiLight );
+
+				const dirLight = new THREE.DirectionalLight( 0xffffff );
+				dirLight.position.set( 0, 200, 100 );
+				dirLight.castShadow = true;
+				dirLight.shadow.camera.top = 180;
+				dirLight.shadow.camera.bottom = - 100;
+				dirLight.shadow.camera.left = - 120;
+				dirLight.shadow.camera.right = 120;
+				scene.add( dirLight );
+
+				// Renderer things
+				renderer = new THREE.WebGLRenderer( { antialias: true } );
+				renderer.setPixelRatio( window.devicePixelRatio );
+				renderer.setSize( window.innerWidth-(window.innerWidth*0.1), window.innerHeight-(window.innerHeight*0.1) );
+
+				renderer.shadowMap.enabled = true;
+				renderer.shadowMap.type = THREE.PCFShadowMap;
+				
+				// Add the render of the scene to the container
+				container.appendChild( renderer.domElement );
+
+				// Create Event Listeners
+				window.addEventListener( 'resize', onWindowResize );
+				//document.addEventListener( 'click', onClick );
+				//window.addEventListener( 'keydown', onKeyDown );
+				//window.addEventListener( 'keyup', onKeyUp );
+				
+				// Run the loadFBX function
+				loadFBX();
+			}
+
+			function loadFBX(){
+
+				//Model
+				const loader = new FBXLoader();
+				loader.load("{{url_for('static', filename=uploadedFile)}}", function ( object ) {
+
+					object.traverse( function ( child ) {
+
+						if ( child.isMesh ) {
+
+							// FBX parameters
+							const material = new THREE.MeshLambertMaterial({ color: 0x808080 })
+
+							child.castShadow = true;
+							child.receiveShadow = true;
+							child.material = material
+
+							// ScaleBox
+							const scalebox = new THREE.Box3().setFromObject(child);
+							scaleboxsize = new THREE.Vector3();
+							scalebox.getSize(scaleboxsize);
+							console.log("SCALEBOXSIZE: " +  scaleboxsize.x + " + " + scaleboxsize.y + " + " + scaleboxsize.z);
+							
+							// Camera
+							camera = new THREE.OrthographicCamera( (((scaleboxsize.y+(scaleboxsize.y*0.35))/9)*-8),(((scaleboxsize.y+(scaleboxsize.y*0.35))/9)*8), scaleboxsize.y*0.675, scaleboxsize.y*-0.675, 1, 1000 );
+							camera.position.set( 0, scaleboxsize.y*0.5, 500 );
+
+							// Add the fbx to the scene
+							scene.add( object );
+
+						}
+					})
+					// Run the locators function after running the fbx loader
+					render();
+				}
+				
+			)}
+
+			function RigBody(){ 
+
+				// When in doubt, make an inefficient boolean based state machine
+				riggingBody = true;
+				riggingLeftHands = false;
+				riggingRightHands = false;
+
+				// Create the Spheres
+				const SphereGeo = new THREE.SphereGeometry( scaleboxsize.y/80, 32, 16 );
+				const BoxGeo = new THREE.BoxGeometry( scaleboxsize.y/40, scaleboxsize.y/40, scaleboxsize.y/40)
+				const TriGeo =  new THREE.ConeGeometry( scaleboxsize.y/80, scaleboxsize.y/40,4)
+				const OctGeo = new THREE.OctahedronGeometry(scaleboxsize.y/60, 0)
+
+				const pelvis = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0x0000ff } ) );
+				pelvis.name = "pelvis";
+				const neck = new THREE.Mesh( TriGeo, new THREE.MeshLambertMaterial( { color: 0x0000ff } ) );
+				neck.name = "neck";
+				const head = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0x0000ff } ) );
+				head.name = "head";
+				const clavicleL = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0xff0000 } ) );
+				clavicleL.name = "clavicleL";
+				const shoulderL = new THREE.Mesh( TriGeo, new THREE.MeshLambertMaterial( { color: 0xff0000 } ) );
+				shoulderL.name = "shoulderL";
+				const elbowL = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0xff0000 } ) );
+				elbowL.name = "elbowL";
+				const wristL = new THREE.Mesh( OctGeo, new THREE.MeshLambertMaterial( { color: 0xff0000 } ) );
+				wristL.name = "wristL";
+				const legL = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0x00ff00 } ) );
+				legL.name = "legL";
+				const kneeL = new THREE.Mesh( TriGeo, new THREE.MeshLambertMaterial( { color: 0x00ff00 } ) );
+				kneeL.name = "kneeL";
+				const footL = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0x00ff00 } ) );
+				footL.name = "footL";
+
+				const clavicleR = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0xff00ff } ) );
+				clavicleR.name = "clavicleR";
+				const shoulderR = new THREE.Mesh( TriGeo, new THREE.MeshLambertMaterial( { color: 0xff00ff } ) );
+				shoulderR.name = "shoulderR";
+				const elbowR = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0xff00ff } ) );
+				elbowR.name = "elbowR";
+				const wristR = new THREE.Mesh( OctGeo, new THREE.MeshLambertMaterial( { color: 0xff00ff } ) );
+				wristR.name = "wristR";
+				const legR = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0x00ffff } ) );
+				legR.name = "legR";
+				const kneeR = new THREE.Mesh( TriGeo, new THREE.MeshLambertMaterial( { color: 0x00ffff } ) );
+				kneeR.name = "kneeR";
+				const footR = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0x00ffff } ) );
+				footR.name = "footR";
+
+				if (BodyCreated == false){
+
+					//Sphere Values
+					pelvis.position.x = 0;
+					pelvis.position.y = scaleboxsize.y * 0.5;
+					pelvis.position.z = 300;
+
+					neck.position.x = 0;
+					neck.position.y = scaleboxsize.y * 0.825;
+					neck.position.z = 300;
+
+					head.position.x = 0;
+					head.position.y = scaleboxsize.y * 0.925;
+					head.position.z = 300;
+
+					clavicleL.position.x = scaleboxsize.x/2 * 0.06125;
+					clavicleL.position.y = scaleboxsize.y * 0.8125;
+					clavicleL.position.z = 300;
+
+					shoulderL.position.x = scaleboxsize.x/2 * 0.25;
+					shoulderL.position.y = scaleboxsize.y * 0.8125;
+					shoulderL.position.z = 300;
+
+					elbowL.position.x = scaleboxsize.x/2 * 0.5;
+					elbowL.position.y = scaleboxsize.y * 0.8125;
+					elbowL.position.z = 300;
+					_elbowposL = elbowL.position;
+
+					wristL.position.x = scaleboxsize.x/2 * 0.9;
+					wristL.position.y = scaleboxsize.y * 0.8125;
+					wristL.position.z = 300;
+					_wristposL = wristL.position;
+
+					legL.position.x = scaleboxsize.x/2 * 0.125;
+					legL.position.y = scaleboxsize.y * 0.45;
+					legL.position.z = 300;
+
+					kneeL.position.x = scaleboxsize.x/2 * 0.125;
+					kneeL.position.y = scaleboxsize.y * 0.25;
+					kneeL.position.z = 300;
+
+					footL.position.x = scaleboxsize.x/2 * 0.125;
+					footL.position.y = scaleboxsize.y * 0.05;
+					footL.position.z = 300;
+
+					if(Asymmetry){
+						clavicleR.position.x = scaleboxsize.x/2 * -0.06125;
+						clavicleR.position.y = scaleboxsize.y * 0.8125;
+						clavicleR.position.z = 300;
+
+						shoulderR.position.x = scaleboxsize.x/2 * -0.25;
+						shoulderR.position.y = scaleboxsize.y * 0.8125;
+						shoulderR.position.z = 300;
+
+						elbowR.position.x = scaleboxsize.x/2 * -0.5;
+						elbowR.position.y = scaleboxsize.y * 0.8125;
+						elbowR.position.z = 300;
+						_elbowposR = elbowR.position;
+
+						wristR.position.x = scaleboxsize.x/2 * -0.9;
+						wristR.position.y = scaleboxsize.y * 0.8125;
+						wristR.position.z = 300;
+						_wristposR = wristR.position;
+
+						legR.position.x = scaleboxsize.x/2 * -0.125;
+						legR.position.y = scaleboxsize.y * 0.45;
+						legR.position.z = 300;
+
+						kneeR.position.x = scaleboxsize.x/2 * -0.125;
+						kneeR.position.y = scaleboxsize.y * 0.25;
+						kneeR.position.z = 300;
+
+						footR.position.x = scaleboxsize.x/2 * -0.125;
+						footR.position.y = scaleboxsize.y * 0.05;
+						footR.position.z = 300;
+					}
+
+					// add stuff to the scene
+					scene.add( pelvis, neck, head, clavicleL, shoulderL, elbowL, wristL, legL, kneeL, footL );
+					if(Asymmetry){
+						scene.add ( clavicleR, shoulderR, elbowR, wristR, legR, kneeR, footR )
+					}
+
+					// add spheres to dragable objects
+					objects.push( pelvis, neck, head, clavicleL, shoulderL, elbowL, wristL, legL, kneeL, footL );
+					if(Asymmetry){
+						objects.push( clavicleR, shoulderR, elbowR, wristR, legR, kneeR, footR )
+					}
+
+					// Create the drag controls for the Spheres
+					controls = new DragControls( [ ... objects ], camera, renderer.domElement );
+					controls.addEventListener( 'drag', render );
+					console.log("created drag controls")
+
+					BodyCreated = true;
+				}
+
+				RigHandsButtonL.enable(true)
+				StartAutoRigButton.enable(false)
+				customStyleTag.innerHTML = ".lil-gui{background-image: url('static/textures/UI_Body.png');}";
+				
+				// Create a new camera when the button is pressed
+				camera = new THREE.OrthographicCamera( (((scaleboxsize.y+(scaleboxsize.y*0.35))/9)*-8),(((scaleboxsize.y+(scaleboxsize.y*0.35))/9)*8), scaleboxsize.y*0.675, scaleboxsize.y*-0.675, 1, 1000 );
+				camera.position.set( 0, scaleboxsize.y*0.5, 500 );
+
+				// disable the controls for other steps
+				controls.enabled = true;
+				if (handControlsR){
+					handControlsR.enabled = false;
+				}
+				if(handControlsL){
+					handControlsL.enabled = false;
+				}
+				
+				render();
+
+			}
+
+			function RigHands(side){
+
+				// When in doubt, make an inefficient boolean based state machine
+				riggingBody = false;
+				if(side=="left"){
+					riggingLeftHands = true;
+					riggingRightHands = false;
+				}
+				if(side=="right"){
+					riggingLeftHands = false;
+					riggingRightHands = true;
+				}
+
+				console.log(side)
+				// Direction from elbow to wrist
+				if(side == "left"){
+					var wristpos = new THREE.Vector3(_wristposL.x,_wristposL.y,_wristposL.z);
+					var elbowpos = new THREE.Vector3(_elbowposL.x,_elbowposL.y,_elbowposL.z);
+				}
+				if(side == "right"){
+					var wristpos = new THREE.Vector3(_wristposR.x,_wristposR.y,_wristposR.z);
+					var elbowpos = new THREE.Vector3(_elbowposR.x,_elbowposR.y,_elbowposR.z);
+				}
+				console.log(wristpos)
+				
+				const direction = new THREE.Vector3();
+				direction.subVectors(wristpos,elbowpos).normalize();
+				console.log(direction)
+
+				// New Camera
+				camera = new THREE.OrthographicCamera( (((scaleboxsize.z+(scaleboxsize.z*0.35))/9)*-8),(((scaleboxsize.z+(scaleboxsize.z*0.35))/9)*8), scaleboxsize.z*0.675, scaleboxsize.z*-0.675, 1, 1000 );
+				if(side == "left"){
+					camera.position.set(wristpos.y + (500*direction.y)*-1, wristpos.x + (500*direction.x),0 );
+					globalHandLocLeft = camera.position;
+				}
+				if(side == "right"){
+					camera.position.set(wristpos.y + (500*direction.y), (wristpos.x + (500*direction.x))*-1,0 );
+					globalHandLocRight = camera.position;
+				}
+                
+				console.log(camera.position)
+				camera.lookAt( wristpos.x , wristpos.y, 0);
+				
+				
+				//direction from camera to wrist
+				if(side == "left"){
+					handCamDirL = new THREE.Vector3();
+					const camLookAtPos = new THREE.Vector3(wristpos.x , wristpos.y, 0);
+					const cameraPos = new THREE.Vector3(wristpos.y + (500*direction.y)*-1, wristpos.x + (500*direction.x),0 );
+					handCamDirL.subVectors(camLookAtPos,cameraPos).normalize();
+				}
+				if(side == "right"){
+					handCamDirR = new THREE.Vector3();
+					const camLookAtPos = new THREE.Vector3(wristpos.x , wristpos.y, 0);
+					const cameraPos = new THREE.Vector3(wristpos.y + (500*direction.y), (wristpos.x + (500*direction.x))*-1,0 );
+					handCamDirR.subVectors(camLookAtPos,cameraPos).normalize();
+				}
+
+                // Create Hand Spheres
+                const SphereGeo = new THREE.SphereGeometry( scaleboxsize.z/75, 32, 16 );
+				const BoxGeo = new THREE.BoxGeometry(scaleboxsize.z/40,scaleboxsize.z/40,scaleboxsize.z/40);
+
+                const index_1 = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0xff0000 } ) );
+				index_1.name = "index_1";
+                const index_2 = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0xff0000 } ) );
+                index_2.name = "index_2";
+				const middle_1 = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0xffff00 } ) );
+                middle_1.name = "middle_1";
+				const middle_2 = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0xffff00 } ) );
+                middle_2.name = "middle_2";
+				const ring_1 = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0x00ff00 } ) );
+                ring_1.name = "ring_1";
+				const ring_2 = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0x00ff00 } ) );
+                ring_2.name = "ring_2";
+				const pinky_1 = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0x0000ff } ) );
+                pinky_1.name = "pinky_1";
+				const pinky_2 = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0x0000ff } ) );
+                pinky_2.name = "pinky_2";
+				const thumb_1 = new THREE.Mesh( SphereGeo, new THREE.MeshLambertMaterial( { color: 0x00ffff } ) );
+                thumb_1.name = "thumb_1";
+				const thumb_2 = new THREE.Mesh( BoxGeo, new THREE.MeshLambertMaterial( { color: 0x00ffff } ) );
+				thumb_2.name = "thumb_2";
+
+                index_1.position.x = scaleboxsize.z * 0.1
+                index_1.position.y = scaleboxsize.z * -0.3
+                index_1.position.z = 5;
+
+                index_2.position.x = scaleboxsize.z * 0.1
+                index_2.position.y = scaleboxsize.z * -0.5
+                index_2.position.z = 5;
+
+                middle_1.position.x = scaleboxsize.z * 0
+                middle_1.position.y = scaleboxsize.z * -0.3
+                middle_1.position.z = 5;
+
+                middle_2.position.x = scaleboxsize.z * 0
+                middle_2.position.y = scaleboxsize.z * -0.5
+                middle_2.position.z = 5;
+
+                ring_1.position.x = scaleboxsize.z * -0.1
+                ring_1.position.y = scaleboxsize.z * -0.3
+                ring_1.position.z = 5;
+
+                ring_2.position.x = scaleboxsize.z * -0.1
+                ring_2.position.y = scaleboxsize.z * -0.5
+                ring_2.position.z = 5;
+
+                pinky_1.position.x = scaleboxsize.z * -0.2
+                pinky_1.position.y = scaleboxsize.z * -0.3
+                pinky_1.position.z = 5;
+
+                pinky_2.position.x = scaleboxsize.z * -0.2
+                pinky_2.position.y = scaleboxsize.z * -0.5
+                pinky_2.position.z = 5;
+
+                thumb_1.position.x = scaleboxsize.z * 0.2
+                thumb_1.position.y = scaleboxsize.z * -0.1
+                thumb_1.position.z = 5;
+
+                thumb_2.position.x = scaleboxsize.z * 0.3
+                thumb_2.position.y = scaleboxsize.z * -0.3
+                thumb_2.position.z = 5;
+
+				if(side == "left"){
+					handGroupL.add(index_1, index_2, middle_1, middle_2, ring_1, ring_2, pinky_1, pinky_2, thumb_1, thumb_2);
+					handGroupL.position.set(wristpos.y + (500*direction.y)*-1, wristpos.x + (500*direction.x),0 );
+					handGroupL.lookAt( wristpos.x , wristpos.y, 0);
+					if(HandsCreatedL == false){
+
+						scene.add(handGroupL)
+						handObjectsL.push( index_1, index_2, middle_1, middle_2, ring_1, ring_2, pinky_1, pinky_2, thumb_1, thumb_2 );
+
+						handControlsL = new DragControls( [ ... handObjectsL ], camera, renderer.domElement );
+						handControlsL.addEventListener( 'drag', render );
+
+						HandsCreatedL = true;
+
+					}
+					else
+					{
+						// remove the existing spheres
+						for (let i = 0; i< handObjectsL.length; i++){
+
+							const KillChild = handGroupL.getObjectByName(handObjectsL[i].name);
+
+							handGroupL.remove(KillChild);
+
+						}						
+						// remove old spheres
+						scene.remove(handGroupL)
+
+						// add some fresh spheres
+						scene.add(handGroupL)
+
+						// clear the handsObjects
+						handObjectsL.length = 0;
+						handControlsL.dispose();
+
+						// add fresh objects
+						handObjectsL.push( index_1, index_2, middle_1, middle_2, ring_1, ring_2, pinky_1, pinky_2, thumb_1, thumb_2 );
+						handControlsL = new DragControls( [ ... handObjectsL ], camera, renderer.domElement );
+						handControlsL.addEventListener( 'drag', render );
+
+					}
+					// disable the controls for other steps
+					handControlsL.enabled = true;
+					if (controls){
+						controls.enabled = false;
+					}
+					if(handControlsR){
+						handControlsR.enabled = false;
+					}
+				}
+				if(side == "right"){
+					handGroupR.add(index_1, index_2, middle_1, middle_2, ring_1, ring_2, pinky_1, pinky_2, thumb_1, thumb_2);
+					handGroupR.position.set(wristpos.y + (500*direction.y), (wristpos.x + (500*direction.x))*-1,0 );
+					handGroupR.lookAt( wristpos.x , wristpos.y, 0);
+
+					if(HandsCreatedR == false){
+
+						scene.add(handGroupR)
+						handObjectsR.push( index_1, index_2, middle_1, middle_2, ring_1, ring_2, pinky_1, pinky_2, thumb_1, thumb_2 );
+
+						handControlsR = new DragControls( [ ... handObjectsR ], camera, renderer.domElement );
+						handControlsR.addEventListener( 'drag', render );
+
+						HandsCreatedR = true;
+
+					}
+					else
+					{
+						// remove the existing spheres
+						for (let i = 0; i< handObjectsR.length; i++){
+
+							const KillChild = handGroupR.getObjectByName(handObjectsR[i].name);
+
+							handGroupR.remove(KillChild);
+
+						}						
+						// remove old spheres
+						scene.remove(handGroupR)
+
+						// add some fresh spheres
+						scene.add(handGroupR)
+
+						// clear the handsObjects
+						handObjectsR.length = 0;
+						handControlsR.dispose();
+
+						// add fresh objects
+						handObjectsR.push( index_1, index_2, middle_1, middle_2, ring_1, ring_2, pinky_1, pinky_2, thumb_1, thumb_2 );
+						handControlsR = new DragControls( [ ... handObjectsR ], camera, renderer.domElement );
+						handControlsR.addEventListener( 'drag', render );
+
+					}
+
+					// disable the controls for other steps
+					handControlsR.enabled = true;
+					if (controls){
+						controls.enabled = false;
+					}
+					if(handControlsL){
+						handControlsL.enabled = false;
+					}
+				}
+				
+				//change the UI
+				customStyleTag.innerHTML = ".lil-gui{background-image: url('static/textures/UI_Hands.png');}";
+				RigHandsButtonR.enable(true)
+				StartAutoRigButton.enable(true)
+
+				render()
+			}
+
+			function onWindowResize() {
+
+				//camera.aspect = window.innerWidth / window.innerHeight;
+				//camera.updateProjectionMatrix();
+
+				//renderer.setSize( window.innerWidth, window.innerHeight );
+
+				render();
+
+			}
+			
+			function render() {
+
+				renderer.render( scene, camera );
+				
+				if(SnapToCenter){	
+					for(let i of objects){
+						if(i.name == "pelvis" || i.name == "neck" || i.name == "head"){
+							i.position.x=0;
+						}
+					}
+				}
+			}
+
+			const link = document.createElement("a");
+			link.style.display = 'none';
+			document.body.appendChild( link );
+
+			function save( blob, filename ) {
+
+				link.href = URL.createObjectURL( blob );
+				link.download = filename;
+				link.click();
+
+			}
+
+			function saveString( text, filename ) {
+
+				save( new Blob( [ text ], { type: 'text/plain' } ), filename );
+
+			}
+
+			function exportJson(){
+
+				// Create a dictionary for each set of locators using their name and world position
+
+				let bodyPositions = Object.fromEntries(objects.map(x => {
+					const handObjWorldPos = new THREE.Vector3();
+					x.getWorldPosition(handObjWorldPos);
+					x.wPos = handObjWorldPos;
+					return [x.name,x.wPos]
+				}));
+
+				let handPositionsL = Object.fromEntries(handObjectsL.map(x => {
+					const handObjWorldPos = new THREE.Vector3();
+					x.getWorldPosition(handObjWorldPos);
+					x.wPos = handObjWorldPos;
+					return ["L_"+ x.name,x.wPos]
+				}));
+
+				let handPositionsR = Object.fromEntries(handObjectsR.map(x => {
+					const handObjWorldPos = new THREE.Vector3();
+					x.getWorldPosition(handObjWorldPos);
+					x.wPos = handObjWorldPos;
+					return ["R_"+ x.name,x.wPos]
+				}));
+
+				// Create a dictionary for the misc values that need to be sent through too
+
+				let miscData = [{name: "handCamDirL", value: handCamDirL},
+								{name: "handCamDirR", value: handCamDirR},
+								{name: "SkinBindQuality", value: SkinBindQuality}];
+
+				let miscDict = Object.assign({}, ...miscData.map((x) => ({[x.name]: x.value})));
+				
+
+				// Log all the values to the console to check them (delete later)
+				console.log(bodyPositions);
+				console.log(handPositionsL);
+				console.log(handPositionsR)
+				console.log(miscDict)
+
+				// Add all the dictionaries together into a JsonContent variable
+				let JsonContent = bodyPositions;
+				JsonContent = Object.assign(handPositionsL, JsonContent);
+				JsonContent = Object.assign(handPositionsR, JsonContent);
+				JsonContent = Object.assign(miscDict, JsonContent);
+
+				console.log(JsonContent);
+
+				// Create variables for the file submission
+				const fileInput = document.querySelector('input[type="file"]');
+				const form = document.querySelector('form');
+
+				// Create a new File object
+				const myFile = new File([JSON.stringify(JsonContent)], 'RigValues.json', {
+					type: 'text/plain',
+				});
+
+				// Now let's create a DataTransfer to get a FileList
+				const dataTransfer = new DataTransfer();
+				dataTransfer.items.add(myFile);
+				fileInput.files = dataTransfer.files;
+				form.submit();
+
+			}		
+			
+
+		</script>
+
+		<!-- Secret file submission -->
+		<form style="display: none;" action = "http://localhost:8000/uploaded" method = "POST" 
+			enctype = "multipart/form-data">
+			<input type = "file" name = "file" />
+			<input type = "submit"/>
+		</form>  
+
+	</body>
+	
+</html>
